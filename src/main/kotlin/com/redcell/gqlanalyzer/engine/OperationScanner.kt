@@ -277,7 +277,7 @@ class OperationScanner(
      */
     private fun adaptiveProbe(ctx: CheckContext, schema: SchemaModel?, op: Operation, sensitive: List<String>): Probe {
         var overrides = emptyMap<String, String>()
-        var (rr, elapsed) = sendTimed(ctx, buildDoc(schema, op, sensitive, overrides))
+        var (rr, elapsed) = sendBaseline(ctx, schema, op, sensitive, overrides)
         var body = rr.response()?.bodyToString().orEmpty()
 
         var tries = 0
@@ -287,7 +287,7 @@ class OperationScanner(
             val fixes = coercionFixes(op, body)
             if (fixes.isEmpty() || overrides.entries.containsAll(fixes.entries)) break // no new progress
             overrides = overrides + fixes
-            val timed = sendTimed(ctx, buildDoc(schema, op, sensitive, overrides))
+            val timed = sendBaseline(ctx, schema, op, sensitive, overrides)
             rr = timed.first; elapsed = timed.second
             body = rr.response()?.bodyToString().orEmpty()
             tries++
@@ -302,6 +302,23 @@ class OperationScanner(
     private fun sendTimed(ctx: CheckContext, doc: String): Pair<HttpRequestResponse, Long> {
         val start = System.nanoTime()
         val rr = send(ctx, doc)
+        return rr to ((System.nanoTime() - start) / 1_000_000)
+    }
+
+    /**
+     * Baseline operation probe sent as a real client would — required args as **typed
+     * variables** (less brittle than inline literals), timed for time-based detection. Falls
+     * back to a bare `{ field }` probe when there is no schema.
+     */
+    private fun sendBaseline(ctx: CheckContext, schema: SchemaModel?, op: Operation, sensitive: List<String>, overrides: Map<String, String>): Pair<HttpRequestResponse, Long> {
+        val body = if (schema == null) {
+            GraphQLHttp.queryEnvelope("query { ${op.field.name} }")
+        } else {
+            val (doc, vars) = QueryBuilder.operationWithVariables(schema, op, sensitive, overrides)
+            GraphQLHttp.queryEnvelope(doc, vars)
+        }
+        val start = System.nanoTime()
+        val rr = GraphQLHttp.postJson(ctx.api, ctx.request, body, ctx.config.authHeadersA)
         return rr to ((System.nanoTime() - start) / 1_000_000)
     }
 

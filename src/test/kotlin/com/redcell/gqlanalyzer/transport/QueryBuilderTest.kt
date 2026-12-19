@@ -86,6 +86,47 @@ class QueryBuilderTest {
         assertEquals("query { me { password token } }", doc)
     }
 
+    // ---- v0.21.0: variables-based operations ----
+
+    @Test
+    fun `typeRefSdl renders wrappers`() {
+        fun nn(r: GqlTypeRef) = GqlTypeRef(kind = "NON_NULL", ofType = r)
+        fun list(r: GqlTypeRef) = GqlTypeRef(kind = "LIST", ofType = r)
+        assertEquals("ID!", QueryBuilder.typeRefSdl(nn(scalar("ID"))))
+        assertEquals("[String!]!", QueryBuilder.typeRefSdl(nn(list(nn(scalar("String"))))))
+    }
+
+    @Test
+    fun `literalToJson maps GraphQL literals to JSON values`() {
+        assertEquals("1", QueryBuilder.literalToJson("1").toString())
+        assertEquals("1.5", QueryBuilder.literalToJson("1.5").toString())
+        assertEquals("true", QueryBuilder.literalToJson("true").toString())
+        assertEquals("\"test\"", QueryBuilder.literalToJson("\"test\"").toString())
+        assertEquals("\"USER\"", QueryBuilder.literalToJson("USER").toString()) // bare enum -> JSON string
+    }
+
+    @Test
+    fun `operationWithVariables declares typed variables and passes values in the map`() {
+        val schema = SchemaFixtures.full()
+        val user = OperationEnumerator.enumerate(schema).first { it.name == "QUERY.user" }
+        val (doc, vars) = QueryBuilder.operationWithVariables(schema, user)
+        assertTrue(doc.contains("query gqlAnalyzerOp(\$id: ID!)"))
+        assertTrue(doc.contains("user(id: \$id)"))
+        assertEquals("\"1\"", vars["id"].toString()) // ID placeholder, as a JSON string
+    }
+
+    @Test
+    fun `operationWithVariables honours overrides and no-arg ops`() {
+        val schema = SchemaFixtures.full()
+        val ops = OperationEnumerator.enumerate(schema).associateBy { it.name }
+        val (doc, vars) = QueryBuilder.operationWithVariables(schema, ops["QUERY.user"]!!, overrides = mapOf("id" to "\"42\""))
+        assertEquals("\"42\"", vars["id"].toString())
+
+        val (meDoc, meVars) = QueryBuilder.operationWithVariables(schema, ops["QUERY.me"]!!)
+        assertTrue(!meDoc.contains("(")) // no args -> no variable declaration
+        assertTrue(meVars.isEmpty())
+    }
+
     // ---- v0.15.0: injection into nested input-object leaves ----
 
     /** mutation { evt(event: EventInput!) }  EventInput { id: ID!, profileId: String!, ts: DateTime!, value: Float!, type: Cat! } */

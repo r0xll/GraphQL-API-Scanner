@@ -6,6 +6,12 @@ import com.redcell.gqlanalyzer.model.OperationKind
 import com.redcell.gqlanalyzer.schema.GqlField
 import com.redcell.gqlanalyzer.schema.GqlTypeRef
 import com.redcell.gqlanalyzer.schema.SchemaModel
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 
 /** Builds concrete GraphQL operation strings from schema fragments. */
 object QueryBuilder {
@@ -116,6 +122,88 @@ object QueryBuilder {
         return "(" + required.joinToString(", ") {
             "${it.name}: ${overrides[it.name] ?: placeholderFor(schema, it.typeRef)}"
         } + ")"
+    }
+
+    // ---- variables-based operation (typed, like a real client; avoids inline-literal WAF rules) ----
+
+    /** Render a type reference to its SDL string, e.g. `[ProductSerialNumber!]!`. */
+    fun typeRefSdl(type: GqlTypeRef): String = when (type.kind) {
+        "NON_NULL" -> (type.ofType?.let { typeRefSdl(it) } ?: "Unknown") + "!"
+        "LIST" -> "[" + (type.ofType?.let { typeRefSdl(it) } ?: "Unknown") + "]"
+        else -> type.namedType() ?: "Unknown"
+    }
+
+    /** Convert a GraphQL literal (as [placeholderFor]/[scalarLiteral] emit) to a JSON value. */
+    fun literalToJson(literal: String): JsonElement {
+        val s = literal.trim()
+        return when {
+            s == "true" || s == "false" -> JsonPrimitive(s.toBoolean())
+            s.matches(Regex("""-?\d+""")) -> JsonPrimitive(s.toLong())
+            s.matches(Regex("""-?\d+\.\d+""")) -> JsonPrimitive(s.toDouble())
+            s.startsWith("\"") && s.endsWith("\"") && s.length >= 2 ->
+                JsonPrimitive(s.substring(1, s.length - 1).replace("\\\"", "\"").replace("\\\\", "\\"))
+            else -> JsonPrimitive(s) // enum value or anything else → JSON string
+        }
+    }
+
+    /** A JSON value satisfying [type] for a variable, mirroring [placeholderFor] in JSON form. */
+    fun placeholderJson(schema: SchemaModel, type: GqlTypeRef, depth: Int = 0, seen: Set<String> = emptySet()): JsonElement {
+        when (type.kind) {
+            "NON_NULL" -> return placeholderJson(schema, type.ofType ?: return JsonPrimitive("test"), depth, seen)
+            "LIST" -> {
+                val inner = type.ofType ?: return JsonArray(emptyList())
+                return buildJsonArray { add(placeholderJson(schema, inner, depth, seen)) }
+            }
+        }
+        val named = type.namedType() ?: return JsonPrimitive("test")
+        val resolved = schema.type(named)
+        return when (resolved?.kind) {
+            "ENUM" -> JsonPrimitive(resolved.enumValues.firstOrNull() ?: "UNKNOWN")
+            "INPUT_OBJECT" -> inputObjectJson(schema, resolved.name, depth, seen)
+            else -> literalToJson(scalarLiteral(named))
+        }
+    }
+
+    private fun inputObjectJson(schema: SchemaModel, typeName: String, depth: Int, seen: Set<String>): JsonObject {
+        if (depth >= INPUT_DEPTH_CAP || typeName in seen) return JsonObject(emptyMap())
+        val type = schema.type(typeName) ?: return JsonObject(emptyMap())
+        return buildJsonObject {
+            type.inputFields.filter { it.typeRef.isNonNull() }.forEach { f ->
+                put(f.name, placeholderJson(schema, f.typeRef, depth + 1, seen + typeName))
+            }
+        }
+    }
+
+    /**
+     * A GraphQL operation that passes its required arguments as **typed variables**
+     * (`query op($a: T!){ field(a: $a) }`) with the values in a JSON `variables` object —
+     * how real clients send requests, and less brittle against inline-literal WAF rules.
+     * [overrides] (arg → GraphQL literal) feed the adaptive scanner's satisfying values.
+     */
+    fun operationWithVariables(
+        schema: SchemaModel,
+        op: Operation,
+        selectSensitive: List<String> = emptyList(),
+        overrides: Map<String, String> = emptyMap(),
+    ): Pair<String, JsonObject> {
+        val keyword = when (op.kind) {
+            OperationKind.QUERY -> "query"
+            OperationKind.MUTATION -> "mutation"
+            OperationKind.SUBSCRIPTION -> "subscription"
+        }
+        val required = op.field.args.filter { it.typeRef.isNonNull() }
+        val variables = buildJsonObject {
+            required.forEach { a ->
+                put(a.name, overrides[a.name]?.let { literalToJson(it) } ?: placeholderJson(schema, a.typeRef))
+            }
+        }
+        val decl = if (required.isEmpty()) "" else "(" + required.joinToString(", ") { "\$${it.name}: ${typeRefSdl(it.typeRef)}" } + ")"
+        val args = if (required.isEmpty()) "" else "(" + required.joinToString(", ") { "${it.name}: \$${it.name}" } + ")"
+        val selection = when {
+            selectSensitive.isNotEmpty() -> " { ${selectSensitive.joinToString(" ")} }"
+            else -> selectionFor(schema, op.field)
+        }
+        return "$keyword gqlAnalyzerOp$decl { ${op.field.name}$args$selection }" to variables
     }
 
     // ---- injection targeting (top-level AND nested input-object leaves) ----
