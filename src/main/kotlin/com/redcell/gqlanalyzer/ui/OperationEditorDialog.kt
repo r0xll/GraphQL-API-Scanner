@@ -49,6 +49,7 @@ class OperationEditorDialog(
 
     private val statusLabel = JLabel(" ")
     private val sendButton = JButton("Send")
+    private val sqlmapButton = JButton("Copy sqlmap req")
     private val applyButton = JButton("Apply to grid").apply { isEnabled = false }
     private val closeButton = JButton("Close")
 
@@ -69,6 +70,7 @@ class OperationEditorDialog(
         dialog.setLocationRelativeTo(owner)
 
         sendButton.addActionListener { send() }
+        sqlmapButton.addActionListener { copySqlmapRequest() }
         applyButton.addActionListener {
             latestStatus?.let { onApply(it, latestFindings) }
             dialog.dispose()
@@ -97,6 +99,7 @@ class OperationEditorDialog(
 
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, 8, 0)).apply {
             add(sendButton)
+            add(sqlmapButton)
             add(applyButton)
             add(closeButton)
         }
@@ -108,6 +111,28 @@ class OperationEditorDialog(
         root.add(split, BorderLayout.CENTER)
         root.add(south, BorderLayout.SOUTH)
         return root
+    }
+
+    /** Copy the current (edited) request as a raw HTTP message, ready to save as `req.txt` for sqlmap. */
+    private fun copySqlmapRequest() {
+        val raw = runCatching {
+            val req = requestEditor.request
+            buildString {
+                append("${req.method()} ${req.path()} ${runCatching { req.httpVersion() }.getOrNull() ?: "HTTP/1.1"}\r\n")
+                req.headers().forEach { append("${it.name()}: ${it.value()}\r\n") }
+                append("\r\n").append(req.bodyToString())
+            }
+        }.getOrNull()
+        if (raw == null) {
+            statusLabel.text = "Could not read the request to copy."
+            return
+        }
+        runCatching {
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                .setContents(java.awt.datatransfer.StringSelection(raw), null)
+        }.onSuccess {
+            statusLabel.text = "Copied raw request — save as req.txt, mark the value with *, then: sqlmap -r req.txt --batch"
+        }.onFailure { statusLabel.text = "Clipboard unavailable: ${it.message}" }
     }
 
     private fun send() {

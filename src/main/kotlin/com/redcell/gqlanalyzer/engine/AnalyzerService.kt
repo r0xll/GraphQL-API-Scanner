@@ -76,9 +76,10 @@ class AnalyzerService(
         config: CheckConfig,
         schema: SchemaModel?,
         operations: List<Operation>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): OperationScanner.ScanResult {
         val ctx = CheckContext(api, base, schema, config)
-        return operationScanner.scan(ctx, operations)
+        return operationScanner.scan(ctx, operations, onProgress)
     }
 
     data class RerunResult(

@@ -27,6 +27,7 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import javax.swing.BorderFactory
 import javax.swing.JButton
+import javax.swing.JCheckBox
 import javax.swing.JFileChooser
 import javax.swing.JLabel
 import javax.swing.JPanel
@@ -59,14 +60,18 @@ class TargetPanel(
     private val enumerateButton = JButton("Enumerate")
     private val loadSchemaButton = JButton("Load schema (OOB)…")
     private val scanButton = JButton("Scan selected").apply { isEnabled = false }
+    private val stopButton = JButton("Stop").apply { isEnabled = false }
     private val diffButton = JButton("Diff vs schema file…").apply { isEnabled = false }
     private val exportButton = JButton("Export findings…").apply { isEnabled = false }
+
+    @Volatile private var scanFuture: java.util.concurrent.Future<*>? = null
 
     private val identityA = JTextArea(3, 24)
     private val identityB = JTextArea(3, 24)
     private val knownIdField = JTextField(16)
     private val userEnumValidField = JTextField(16)
     private val userEnumInvalidField = JTextField(16)
+    private val blindCheckbox = JCheckBox("Enable intrusive blind SQLi (time delay + boolean) — off by default")
 
     private val operationsModel = OperationsTableModel()
     private val operationsTable = JTable(operationsModel)
@@ -89,6 +94,7 @@ class TargetPanel(
         enumerateButton.addActionListener { enumerate() }
         loadSchemaButton.addActionListener { loadSchemaFile() }
         scanButton.addActionListener { scanSelected() }
+        stopButton.addActionListener { scanFuture?.cancel(true); statusLabel.text = "Stopping scan…" }
         diffButton.addActionListener { diffAgainstFile() }
         exportButton.addActionListener { exportFindings() }
         installSelectAllHeaderToggle()
@@ -104,6 +110,7 @@ class TargetPanel(
         buttons.add(enumerateButton)
         buttons.add(loadSchemaButton)
         buttons.add(scanButton)
+        buttons.add(stopButton)
         buttons.add(diffButton)
         buttons.add(exportButton)
 
@@ -128,11 +135,19 @@ class TargetPanel(
         enumRow.add(labeled("Valid identifier (existing user)", userEnumValidField))
         enumRow.add(labeled("Invalid identifier (no such user)", userEnumInvalidField))
 
+        val blindRow = JPanel(BorderLayout(8, 8))
+        blindRow.border = BorderFactory.createTitledBorder("Intrusive injection (opt-in)")
+        blindRow.add(blindCheckbox, BorderLayout.CENTER)
+
+        val mid = JPanel(BorderLayout(8, 8))
+        mid.add(enumRow, BorderLayout.NORTH)
+        mid.add(blindRow, BorderLayout.CENTER)
+
         val wrapper = JPanel(BorderLayout(8, 8))
         wrapper.add(config, BorderLayout.NORTH)
-        wrapper.add(enumRow, BorderLayout.CENTER)
+        wrapper.add(mid, BorderLayout.CENTER)
         wrapper.add(
-            JLabel("Identities drive BOLA/BFLA; user-enum fields drive API2. All optional, skipped unless set; never stored outside this tab."),
+            JLabel("Identities drive BOLA/BFLA; user-enum fields drive API2. Blind SQLi (sleep + boolean) is off unless ticked. All optional; never stored outside this tab."),
             BorderLayout.SOUTH,
         )
         return wrapper
@@ -352,6 +367,7 @@ class TargetPanel(
             knownObjectId = knownIdField.text.trim().ifEmpty { null },
             userEnumValid = userEnumValidField.text.trim().ifEmpty { null },
             userEnumInvalid = userEnumInvalidField.text.trim().ifEmpty { null },
+            blindTechniques = blindCheckbox.isSelected,
         )
     }
 
@@ -364,6 +380,7 @@ class TargetPanel(
                 knownId = knownIdField.text,
                 userEnumValid = userEnumValidField.text,
                 userEnumInvalid = userEnumInvalidField.text,
+                blind = blindCheckbox.isSelected,
             ),
         )
     }
@@ -377,6 +394,7 @@ class TargetPanel(
         knownIdField.text = c.knownId
         userEnumValidField.text = c.userEnumValid
         userEnumInvalidField.text = c.userEnumInvalid
+        blindCheckbox.isSelected = c.blind
         statusLabel.text = "Restored saved config for this target."
     }
 
@@ -453,12 +471,18 @@ class TargetPanel(
         val snapshotSchema = schema
         scanButton.isEnabled = false
         enumerateButton.isEnabled = false
+        stopButton.isEnabled = true
         statusLabel.text = "Scanning ${selected.size} operation(s)…"
-        runOffEdt("gql-op-scan") {
-            val res = runCatching { service.scanOperations(base, config, snapshotSchema, selected) }
+        scanFuture = runOffEdt("gql-op-scan") {
+            val res = runCatching {
+                service.scanOperations(base, config, snapshotSchema, selected) { done, total ->
+                    SwingUtilities.invokeLater { if (stopButton.isEnabled) statusLabel.text = "Scanning $done/$total operation(s)…" }
+                }
+            }
             SwingUtilities.invokeLater {
                 scanButton.isEnabled = true
                 enumerateButton.isEnabled = true
+                stopButton.isEnabled = false
                 res.onFailure { statusLabel.text = "Error: ${it.message}" }
                     .onSuccess { r ->
                         lastScan = r
@@ -483,9 +507,8 @@ class TargetPanel(
             found.count { it.location.endsWith("#$label") || it.location == label }
         }
 
-    private fun runOffEdt(name: String, block: () -> Unit) {
+    private fun runOffEdt(name: String, block: () -> Unit): java.util.concurrent.Future<*>? =
         workers.submit(api, name, block)
-    }
 
     /** The Burp suite frame, used to parent dialogs so they land on the right monitor (rule 8). */
     private fun ownerWindow(): java.awt.Window? =

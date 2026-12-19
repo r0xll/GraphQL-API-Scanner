@@ -51,7 +51,7 @@ class OperationScanner(
 
     private data class OobTargetMeta(val op: Operation, val loc: String, val path: List<String>, val ssrf: Boolean)
 
-    fun scan(ctx: CheckContext, operations: List<Operation>): ScanResult {
+    fun scan(ctx: CheckContext, operations: List<Operation>, onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }): ScanResult {
         val schema = ctx.schema
         val statuses = LinkedHashMap<Operation, OperationStatus>()
         val findings = mutableListOf<Finding>()
@@ -63,7 +63,7 @@ class OperationScanner(
         val oobTargets = mutableListOf<OobScanner.Target>()
         val oobMeta = LinkedHashMap<String, OobTargetMeta>()
 
-        for (op in operations) {
+        for ((idx, op) in operations.withIndex()) {
             // Cooperative cancellation: an extension unload interrupts this worker (shutdownNow);
             // stop between operations and return the partial result rather than firing the rest.
             if (Thread.currentThread().isInterrupted) break
@@ -99,6 +99,7 @@ class OperationScanner(
                 // Authorization matrix: replay the op under unauthenticated / identity A / identity B.
                 findings += authMatrixFindings(ctx, schema, op, loc, probe.argOverrides, sensitive)
             }
+            onProgress(idx + 1, operations.size)
         }
 
         // One out-of-band confirmation pass across every injectable leaf of the selected ops.
@@ -516,6 +517,7 @@ class OperationScanner(
         fun docFor(path: List<String>, value: String) =
             QueryBuilder.injectedDocumentForPath(schema, op, path, QueryBuilder.literal(value), workingOverrides)
 
+        val blind = ctx.config.blindTechniques
         for (path in paths) {
             val label = path.joinToString(".")
             val fired = HashSet<InjectionPayloads.Technique>()
@@ -524,6 +526,8 @@ class OperationScanner(
             var truePayload: String? = null
 
             for (p in InjectionPayloads.inBand) {
+                // Intrusive blind techniques (sleep / boolean tautology) are opt-in.
+                if (!blind && p.technique in BLIND_TECHNIQUES) continue
                 // Once a family has confirmed for this leaf, skip its remaining variants.
                 val family = when (p.technique) {
                     InjectionPayloads.Technique.BOOLEAN_TRUE, InjectionPayloads.Technique.BOOLEAN_FALSE -> InjectionPayloads.Technique.BOOLEAN_TRUE
@@ -652,6 +656,12 @@ class OperationScanner(
     }
 
     companion object {
+        private val BLIND_TECHNIQUES = setOf(
+            InjectionPayloads.Technique.TIME,
+            InjectionPayloads.Technique.BOOLEAN_TRUE,
+            InjectionPayloads.Technique.BOOLEAN_FALSE,
+        )
+
         fun classify(body: String, field: String, status: Int): OperationStatus = when {
             Heuristics.containsAuthzError(body) -> OperationStatus.DENIED
             GraphQLResponses.fieldNonNull(body, field) -> OperationStatus.RESOLVED

@@ -54,6 +54,7 @@ class OperationScannerTest {
             config = CheckConfig(
                 authHeadersA = mapOf("Authorization" to "A"),
                 authHeadersB = mapOf("Authorization" to "B"),
+                blindTechniques = true, // exercise the full catalog for the send-count assertion
             ),
             schema = schema,
         )
@@ -194,7 +195,7 @@ class OperationScannerTest {
         val data = """{"data":{"product":{"__typename":"Product"}}}"""
         val empty = """{"data":null}"""
         val (ctx, _) = MockContext.build(
-            listOf(rsp(RESOLVED_PRODUCT)), schema = s,
+            listOf(rsp(RESOLVED_PRODUCT)), config = CheckConfig(blindTechniques = true), schema = s,
             responder = { body ->
                 when {
                     body.contains("'1'='1") -> rsp(data)  // TRUE tautology returns data
@@ -206,6 +207,27 @@ class OperationScannerTest {
 
         val r = OperationScanner().scan(ctx, listOf(op))
         assertEquals(1, r.findings.count { it.checkId == "op-injection-boolean" })
+    }
+
+    @Test
+    fun `blind techniques are skipped unless opted in`() {
+        val s = customScalarSchema()
+        val op = OperationEnumerator.enumerate(s).first { it.name == "QUERY.product" }
+        val data = """{"data":{"product":{"__typename":"Product"}}}"""
+        val empty = """{"data":null}"""
+        // Default config: blindTechniques = false, so the boolean differential must NOT fire.
+        val (ctx, _) = MockContext.build(
+            listOf(rsp(RESOLVED_PRODUCT)), schema = s,
+            responder = { body ->
+                when {
+                    body.contains("'1'='1") -> rsp(data)
+                    body.contains("'1'='2") -> rsp(empty)
+                    else -> null
+                }
+            },
+        )
+        val r = OperationScanner().scan(ctx, listOf(op))
+        assertTrue(r.findings.none { it.checkId == "op-injection-boolean" || it.checkId == "op-injection-time" })
     }
 
     @Test
@@ -242,7 +264,7 @@ class OperationScannerTest {
         val op = OperationEnumerator.enumerate(s).first { it.name == "QUERY.product" }
         // An unfixable coercion error -> INVALID_INPUT, no usable hint to synthesize.
         val coercion = """{"errors":[{"message":"Expected value of type \"ProductSerialNumber!\", found \"test\"; bad value."}]}"""
-        val (ctx, sent) = MockContext.build(listOf(rsp(coercion)), schema = s) // repeats
+        val (ctx, sent) = MockContext.build(listOf(rsp(coercion)), config = CheckConfig(blindTechniques = true), schema = s) // repeats
 
         val r = OperationScanner().scan(ctx, listOf(op))
         assertEquals(OperationStatus.INVALID_INPUT, r.statuses[op])
@@ -265,7 +287,7 @@ class OperationScannerTest {
         )
         val s = SchemaModel("Query", null, null, listOf(query))
         val op = OperationEnumerator.enumerate(s).first { it.name == "QUERY.multi" }
-        val (ctx, sent) = MockContext.build(listOf(rsp("""{"data":{"multi":true}}""")), schema = s) // repeats clean
+        val (ctx, sent) = MockContext.build(listOf(rsp("""{"data":{"multi":true}}""")), config = CheckConfig(blindTechniques = true), schema = s) // repeats clean
 
         OperationScanner(maxInjectionPoints = 2).scan(ctx, listOf(op))
         // 1 adaptive baseline + 2 capped leaves × the full catalog; the 3rd arg is never injected.

@@ -35,7 +35,7 @@ class AdaptiveProbeTest {
 
         // primary(coercion) + adaptive retry(resolved), then the injection catalog on `serial`
         // (an injectable custom scalar) — all resolved/clean here, so nothing fires.
-        val (ctx, sent) = MockContext.build(listOf(rsp(coercion), rsp(resolved)), schema = s)
+        val (ctx, sent) = MockContext.build(listOf(rsp(coercion), rsp(resolved)), config = com.redcell.gqlanalyzer.model.CheckConfig(blindTechniques = true), schema = s)
         val r = OperationScanner(maxInputRetries = 3).scan(ctx, listOf(op))
 
         assertEquals(OperationStatus.RESOLVED, r.statuses[op])

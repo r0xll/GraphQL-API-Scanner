@@ -58,6 +58,6 @@ class GraphQLAnalyzer : BurpExtension {
 
     companion object {
         const val EXTENSION_NAME = "GraphQL OWASP-API Analyzer"
-        const val VERSION = "0.23.0"
+        const val VERSION = "0.24.0"
     }
 }

@@ -18,9 +18,10 @@ data class PanelConfig(
     val knownId: String = "",
     val userEnumValid: String = "",
     val userEnumInvalid: String = "",
+    val blind: Boolean = false,
 ) {
     fun isEmpty() = identityA.isBlank() && identityB.isBlank() && knownId.isBlank() &&
-        userEnumValid.isBlank() && userEnumInvalid.isBlank()
+        userEnumValid.isBlank() && userEnumInvalid.isBlank() && !blind
 }
 
 /**

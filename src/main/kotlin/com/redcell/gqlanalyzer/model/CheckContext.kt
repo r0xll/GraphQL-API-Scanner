@@ -23,6 +23,8 @@ data class CheckConfig(
     val userEnumValid: String? = null,
     /** A known-invalid identifier for the user-enumeration probe. */
     val userEnumInvalid: String? = null,
+    /** Opt-in for intrusive blind SQLi (time-delay + boolean differential). Off by default. */
+    val blindTechniques: Boolean = false,
 ) {
     val hasTwoIdentities: Boolean get() = authHeadersA.isNotEmpty() && authHeadersB.isNotEmpty()
 

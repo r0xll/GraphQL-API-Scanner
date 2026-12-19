@@ -149,6 +149,26 @@ to confirm and exploit a hit.
 Kotlin 2.1 (JDK 21), Gradle Kotlin DSL, Montoya API 2025.8, kotlinx.serialization,
 JUnit5 + MockK. Package root: `com.redcell.gqlanalyzer`.
 
+## New in v0.17–v0.24
+
+- **Report export** — `Export findings…` writes the findings to Markdown / HTML / CSV / JSON
+  (severity-sorted, CVSS + remediation + request/response evidence) for a client deliverable.
+- **Authorization matrix** — during Scan selected, each op is replayed unauthenticated / identity A
+  / identity B; flags ops reachable with no credentials (`op-no-auth`) and A/B divergence.
+- **JWT inspection** — decodes the JWTs in the configured identities and the base request
+  (`Authorization`/`Cookie`) and flags `alg:none`, symmetric signing, missing/expired `exp`, and
+  authorization claims. Sends nothing.
+- **Config persistence** — identities, known id, user-enum identifiers and the blind-SQLi toggle
+  persist per target across Burp restarts (project-scoped).
+- **Variables-based probing** — the baseline operation probe sends typed GraphQL variables like a
+  real client (less brittle against inline-literal WAF rules).
+- **Cost amplification** (`cost-amplification`, API4) — measured alias amplification with a latency
+  ratio; and **schema diff** (`Diff vs schema file…`) surfaces undocumented/hidden operations.
+- **Accuracy** — time- and boolean-blind hits are confirmed by a repeat probe; adaptive scalar
+  synthesis now reaches **nested input-object fields**.
+- **UX** — a **Stop** button cancels a running scan (with per-op progress), and the operation
+  editor has a **Copy sqlmap req** button. Blind SQLi (time/boolean) is **opt-in** in the Config tab.
+
 ## Editions
 
 Works in **Burp Suite Community and Professional**. The active, HTTP-driven workflow — the tab,

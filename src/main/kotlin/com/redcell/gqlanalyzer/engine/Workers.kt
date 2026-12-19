@@ -36,9 +36,9 @@ class Workers {
      * stream with their stack trace; they never propagate out of the worker. Rejected submissions
      * (after [shutdown]) are ignored.
      */
-    fun submit(api: MontoyaApi, name: String, block: () -> Unit) {
-        if (!active) return
-        runCatching {
+    fun submit(api: MontoyaApi, name: String, block: () -> Unit): java.util.concurrent.Future<*>? {
+        if (!active) return null
+        return runCatching {
             executor.submit {
                 try {
                     block()
@@ -50,7 +50,7 @@ class Workers {
                     }
                 }
             }
-        }
+        }.getOrNull()
     }
 
     /** Stop accepting work and interrupt in-flight workers. Idempotent; safe from the unload handler. */
