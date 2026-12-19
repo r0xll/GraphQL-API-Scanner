@@ -8,6 +8,8 @@ import com.redcell.gqlanalyzer.engine.Workers
 import com.redcell.gqlanalyzer.model.CheckConfig
 import com.redcell.gqlanalyzer.model.Finding
 import com.redcell.gqlanalyzer.model.Operation
+import com.redcell.gqlanalyzer.report.FindingReport
+import com.redcell.gqlanalyzer.report.ReportFinding
 import com.redcell.gqlanalyzer.schema.SchemaFileLoader
 import com.redcell.gqlanalyzer.schema.SchemaModel
 import com.redcell.gqlanalyzer.scanner.FindingAuditIssue
@@ -53,6 +55,7 @@ class TargetPanel(
     private val enumerateButton = JButton("Enumerate")
     private val loadSchemaButton = JButton("Load schema (OOB)…")
     private val scanButton = JButton("Scan selected").apply { isEnabled = false }
+    private val exportButton = JButton("Export findings…").apply { isEnabled = false }
 
     private val identityA = JTextArea(3, 24)
     private val identityB = JTextArea(3, 24)
@@ -81,6 +84,7 @@ class TargetPanel(
         enumerateButton.addActionListener { enumerate() }
         loadSchemaButton.addActionListener { loadSchemaFile() }
         scanButton.addActionListener { scanSelected() }
+        exportButton.addActionListener { exportFindings() }
         installSelectAllHeaderToggle()
         installOperationEditor()
         return root
@@ -93,6 +97,7 @@ class TargetPanel(
         buttons.add(enumerateButton)
         buttons.add(loadSchemaButton)
         buttons.add(scanButton)
+        buttons.add(exportButton)
 
         val header = JPanel(BorderLayout(8, 8))
         header.add(JLabel(targetLabel()), BorderLayout.CENTER)
@@ -210,10 +215,55 @@ class TargetPanel(
         if (newFindings.isNotEmpty()) {
             findings.addAll(newFindings)
             findingsModel.setFindings(findings.toList())
+            exportButton.isEnabled = findings.isNotEmpty()
             addToSiteMap(newFindings)
         }
         statusLabel.text = "Re-tested ${op.parentTypeName}.${op.field.name}: ${status.name}, ${newFindings.size} finding(s)."
     }
+
+    /** Export the accumulated findings to a client-deliverable report; format from the file extension. */
+    private fun exportFindings() {
+        if (findings.isEmpty()) {
+            statusLabel.text = "No findings to export yet — run Enumerate / Scan selected first."
+            return
+        }
+        val chooser = JFileChooser().apply {
+            dialogTitle = "Export findings (.md / .html / .csv / .json)"
+            selectedFile = java.io.File("graphql-findings.md")
+        }
+        if (chooser.showSaveDialog(ownerWindow() ?: component) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile ?: return
+        val ext = file.name.substringAfterLast('.', "md")
+        val content = runCatching { FindingReport.render(targetLabel(), reportFindings(), ext) }
+            .getOrElse { statusLabel.text = "Export failed: ${it.message}"; return }
+        runCatching { file.writeText(content) }
+            .onSuccess { statusLabel.text = "Exported ${findings.size} finding(s) to ${file.name}." }
+            .onFailure { statusLabel.text = "Could not write ${file.name}: ${it.message}" }
+    }
+
+    /** Project the live findings to the pure report DTO, rendering evidence to raw-HTTP text. */
+    private fun reportFindings(): List<ReportFinding> = findings.map { f ->
+        ReportFinding(
+            name = f.name,
+            severity = f.severity.name,
+            confidence = f.confidence.name,
+            owaspId = f.owaspId,
+            checkId = f.checkId,
+            location = f.location,
+            affectedOperation = f.affectedOperation,
+            detail = f.detail,
+            remediation = f.remediation,
+            evidence = f.evidence.mapNotNull { evidenceText(it) },
+        )
+    }
+
+    private fun evidenceText(rr: burp.api.montoya.http.message.HttpRequestResponse): String? = runCatching {
+        val req = rr.request()
+        val resp = rr.response()
+        val reqText = if (req != null) "${req.method()} ${req.path()}\n${req.bodyToString()}".trim() else ""
+        val respText = if (resp != null) "HTTP ${resp.statusCode()}\n${resp.bodyToString()}".trim() else ""
+        listOf(reqText, respText).filter { it.isNotBlank() }.joinToString("\n\n")
+    }.getOrNull()?.ifBlank { null }
 
     /**
      * Publish findings as Burp site-map AuditIssues. Scanner/Issues is Professional-only, so on
@@ -291,6 +341,7 @@ class TargetPanel(
         findingsModel.setFindings(findings.toList())
         addToSiteMap(r.endpointFindings)
         scanButton.isEnabled = r.operations.isNotEmpty()
+        exportButton.isEnabled = findings.isNotEmpty()
         statusLabel.text = "${r.operations.size} operation(s); ${r.endpointFindings.size} endpoint finding(s); schema source: $source."
     }
 
@@ -316,6 +367,7 @@ class TargetPanel(
                         lastScan = r
                         findings.addAll(r.findings)
                         findingsModel.setFindings(findings.toList())
+                        exportButton.isEnabled = findings.isNotEmpty()
                         addToSiteMap(r.findings)
                         val perOp = countPerOperation(selected, r.findings)
                         operationsModel.applyStatuses(r.statuses, perOp)
