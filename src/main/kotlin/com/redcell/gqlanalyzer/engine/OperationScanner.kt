@@ -84,20 +84,20 @@ class OperationScanner(
             if (schema != null) {
                 val loc = operationLocation(ctx, op)
                 val paths = QueryBuilder.injectableLeafPaths(schema, op.field, maxPoints = maxInjectionPoints)
-                findings += injectionFindings(ctx, schema, op, loc, paths, probe.overrides, probe.body, probe.elapsedMs)
+                findings += injectionFindings(ctx, schema, op, loc, paths, probe.argOverrides, probe.body, probe.elapsedMs)
 
                 if (oobEnabled) {
                     for (path in paths) {
                         val key = "${op.parentTypeName}.${op.field.name}#${path.joinToString(".")}"
                         oobMeta[key] = OobTargetMeta(op, loc, path, Heuristics.isSsrfArg(path.last()))
                         oobTargets += OobScanner.Target(key) { host ->
-                            send(ctx, QueryBuilder.injectedDocumentForPath(schema, op, path, QueryBuilder.literal("http://$host/"), probe.overrides))
+                            send(ctx, QueryBuilder.injectedDocumentForPath(schema, op, path, QueryBuilder.literal("http://$host/"), probe.argOverrides))
                         }
                     }
                 }
 
                 // Authorization matrix: replay the op under unauthenticated / identity A / identity B.
-                findings += authMatrixFindings(ctx, schema, op, loc, probe.overrides, sensitive)
+                findings += authMatrixFindings(ctx, schema, op, loc, probe.argOverrides, sensitive)
             }
         }
 
@@ -265,7 +265,15 @@ class OperationScanner(
         return if (baseUrl.isEmpty()) opLabel else "$baseUrl#$opLabel"
     }
 
-    private data class Probe(val rr: HttpRequestResponse, val body: String, val overrides: Map<String, String>, val elapsedMs: Long)
+    private data class Probe(
+        val rr: HttpRequestResponse,
+        val body: String,
+        /** arg name → literal (top-level args; reused by the inline injection builders). */
+        val argOverrides: Map<String, String>,
+        /** scalar type name → literal (applied at any depth; drives the variables baseline). */
+        val typeOverrides: Map<String, String>,
+        val elapsedMs: Long,
+    )
 
     /**
      * Send the operation, and while the server rejects a generated argument with a
@@ -276,8 +284,9 @@ class OperationScanner(
      * final send's latency, the baseline for time-based blind detection.
      */
     private fun adaptiveProbe(ctx: CheckContext, schema: SchemaModel?, op: Operation, sensitive: List<String>): Probe {
-        var overrides = emptyMap<String, String>()
-        var (rr, elapsed) = sendBaseline(ctx, schema, op, sensitive, overrides)
+        var argOverrides = emptyMap<String, String>()
+        var typeOverrides = emptyMap<String, String>()
+        var (rr, elapsed) = sendBaseline(ctx, schema, op, sensitive, typeOverrides)
         var body = rr.response()?.bodyToString().orEmpty()
 
         var tries = 0
@@ -285,14 +294,16 @@ class OperationScanner(
             Heuristics.isInputCoercionError(body) && !GraphQLHttp.hasData(body)
         ) {
             val fixes = coercionFixes(op, body)
-            if (fixes.isEmpty() || overrides.entries.containsAll(fixes.entries)) break // no new progress
-            overrides = overrides + fixes
-            val timed = sendBaseline(ctx, schema, op, sensitive, overrides)
+            // Progress is measured by type (covers nested fields); no new type ⇒ stop.
+            if (fixes.byType.isEmpty() || typeOverrides.entries.containsAll(fixes.byType.entries)) break
+            argOverrides = argOverrides + fixes.byArg
+            typeOverrides = typeOverrides + fixes.byType
+            val timed = sendBaseline(ctx, schema, op, sensitive, typeOverrides)
             rr = timed.first; elapsed = timed.second
             body = rr.response()?.bodyToString().orEmpty()
             tries++
         }
-        return Probe(rr, body, overrides, elapsed)
+        return Probe(rr, body, argOverrides, typeOverrides, elapsed)
     }
 
     private fun send(ctx: CheckContext, doc: String): HttpRequestResponse =
@@ -310,11 +321,11 @@ class OperationScanner(
      * variables** (less brittle than inline literals), timed for time-based detection. Falls
      * back to a bare `{ field }` probe when there is no schema.
      */
-    private fun sendBaseline(ctx: CheckContext, schema: SchemaModel?, op: Operation, sensitive: List<String>, overrides: Map<String, String>): Pair<HttpRequestResponse, Long> {
+    private fun sendBaseline(ctx: CheckContext, schema: SchemaModel?, op: Operation, sensitive: List<String>, typeOverrides: Map<String, String>): Pair<HttpRequestResponse, Long> {
         val body = if (schema == null) {
             GraphQLHttp.queryEnvelope("query { ${op.field.name} }")
         } else {
-            val (doc, vars) = QueryBuilder.operationWithVariables(schema, op, sensitive, overrides)
+            val (doc, vars) = QueryBuilder.operationWithVariables(schema, op, sensitive, overrides = emptyMap(), typeOverrides = typeOverrides)
             GraphQLHttp.queryEnvelope(doc, vars)
         }
         val start = System.nanoTime()
@@ -322,15 +333,23 @@ class OperationScanner(
         return rr to ((System.nanoTime() - start) / 1_000_000)
     }
 
-    /** arg name → synthesized literal, for args whose scalar type the response flagged as invalid. */
-    private fun coercionFixes(op: Operation, body: String): Map<String, String> {
-        val fixes = HashMap<String, String>()
+    private data class Fixes(val byArg: Map<String, String>, val byType: Map<String, String>)
+
+    /**
+     * Synthesized values for scalar types the response flagged as invalid: [Fixes.byType] drives
+     * the variables baseline (any depth, incl. nested input-object fields); [Fixes.byArg] maps the
+     * same values onto the op's matching top-level args for the inline injection builders.
+     */
+    private fun coercionFixes(op: Operation, body: String): Fixes {
+        val byArg = HashMap<String, String>()
+        val byType = HashMap<String, String>()
         for (msg in GraphQLHttp.errorMessages(body)) {
             val type = Heuristics.coercionTypeName(msg) ?: continue
             val value = ScalarValues.synthesize(type, msg) ?: continue
-            op.field.args.filter { it.typeRef.namedType() == type }.forEach { fixes[it.name] = value }
+            byType[type] = value
+            op.field.args.filter { it.typeRef.namedType() == type }.forEach { byArg[it.name] = value }
         }
-        return fixes
+        return Fixes(byArg, byType)
     }
 
     private fun buildDoc(schema: SchemaModel?, op: Operation, sensitive: List<String>, overrides: Map<String, String> = emptyMap()): String {
@@ -502,6 +521,7 @@ class OperationScanner(
             val fired = HashSet<InjectionPayloads.Technique>()
             var trueRr: HttpRequestResponse? = null
             var trueBody: String? = null
+            var truePayload: String? = null
 
             for (p in InjectionPayloads.inBand) {
                 // Once a family has confirmed for this leaf, skip its remaining variants.
@@ -530,17 +550,31 @@ class OperationScanner(
                     }
                     InjectionPayloads.Technique.TIME -> {
                         val (rr, ms) = sendTimed(ctx, docFor(path, p.value))
-                        if (Heuristics.timeBlindFired(baselineMs, ms)) { time.paths += label; time.evidence += rr; fired += InjectionPayloads.Technique.TIME }
+                        // Confirm: a one-off slow response from jitter shouldn't repeat on a second sleep.
+                        if (Heuristics.timeBlindFired(baselineMs, ms)) {
+                            val (rr2, ms2) = sendTimed(ctx, docFor(path, p.value))
+                            if (Heuristics.timeBlindFired(baselineMs, ms2)) {
+                                time.paths += label; time.evidence += rr; time.evidence += rr2
+                                fired += InjectionPayloads.Technique.TIME
+                            }
+                        }
                     }
                     InjectionPayloads.Technique.BOOLEAN_TRUE -> {
+                        truePayload = p.value
                         trueRr = send(ctx, docFor(path, p.value)); trueBody = trueRr.response()?.bodyToString().orEmpty()
                     }
                     InjectionPayloads.Technique.BOOLEAN_FALSE -> {
                         val tb = trueBody ?: continue
+                        val tp = truePayload ?: continue
                         val falseRr = send(ctx, docFor(path, p.value))
                         if (Heuristics.booleanBlindDiffers(tb, falseRr.response()?.bodyToString().orEmpty())) {
-                            boolean.paths += label; trueRr?.let { boolean.evidence += it }; boolean.evidence += falseRr
-                            fired += InjectionPayloads.Technique.BOOLEAN_TRUE
+                            // Confirm: repeat the TRUE/FALSE pair; a one-off data change shouldn't reproduce.
+                            val tb2 = send(ctx, docFor(path, tp)).response()?.bodyToString().orEmpty()
+                            val fb2 = send(ctx, docFor(path, p.value)).response()?.bodyToString().orEmpty()
+                            if (Heuristics.booleanBlindDiffers(tb2, fb2)) {
+                                boolean.paths += label; trueRr?.let { boolean.evidence += it }; boolean.evidence += falseRr
+                                fired += InjectionPayloads.Technique.BOOLEAN_TRUE
+                            }
                         }
                     }
                 }

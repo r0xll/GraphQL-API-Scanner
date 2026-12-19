@@ -60,6 +60,30 @@ class AdaptiveProbeTest {
     }
 
     @Test
+    fun `adapts a custom scalar nested inside an input object`() {
+        // mutation { evt(event: EventInput!) }  EventInput { serial: ProductSerialNumber! }
+        val input = GqlType(
+            "EventInput", "INPUT_OBJECT",
+            inputFields = listOf(GqlInputValue("serial", nn("ProductSerialNumber"))),
+        )
+        val mutation = GqlType(
+            "Mutation", "OBJECT",
+            fields = listOf(GqlField("evt", GqlTypeRef(kind = "SCALAR", name = "Boolean"), args = listOf(GqlInputValue("event", GqlTypeRef(kind = "NON_NULL", ofType = GqlTypeRef(kind = "INPUT_OBJECT", name = "EventInput")))))),
+        )
+        val s = SchemaModel("Query", "Mutation", null, listOf(GqlType("Query", "OBJECT"), mutation, input, GqlType("ProductSerialNumber", "SCALAR")))
+        val op = OperationEnumerator.enumerate(s).first { it.name == "MUTATION.evt" }
+        val coercion = """{"errors":[{"message":"Expected value of type \"ProductSerialNumber!\", found \"test\"; must be a string that is exactly 16 characters long where each character is parsable as an integer."}]}"""
+        val resolved = """{"data":{"evt":true}}"""
+        val (ctx, sent) = MockContext.build(listOf(rsp(coercion), rsp(resolved)), schema = s)
+
+        val r = OperationScanner(maxInputRetries = 3, maxInjectionPoints = 0).scan(ctx, listOf(op))
+
+        assertEquals(OperationStatus.RESOLVED, r.statuses[op])
+        // The synthesized value landed in the NESTED input-object field via the type-override.
+        assertTrue(sent.bodies[1].contains("0000000000000000"))
+    }
+
+    @Test
     fun `classify maps coercion errors to INVALID_INPUT`() {
         val coercion = """{"errors":[{"message":"Expected value of type \"DateTime!\", found \"test\"; cannot represent"}]}"""
         assertEquals(OperationStatus.INVALID_INPUT, OperationScanner.classify(coercion, "x", 200))

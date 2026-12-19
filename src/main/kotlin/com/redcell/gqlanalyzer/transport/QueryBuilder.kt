@@ -152,30 +152,41 @@ object QueryBuilder {
         }
     }
 
-    /** A JSON value satisfying [type] for a variable, mirroring [placeholderFor] in JSON form. */
-    fun placeholderJson(schema: SchemaModel, type: GqlTypeRef, depth: Int = 0, seen: Set<String> = emptySet()): JsonElement {
+    /**
+     * A JSON value satisfying [type] for a variable, mirroring [placeholderFor] in JSON form.
+     * [typeOverrides] (scalar type name → GraphQL literal) replace the default for a scalar leaf
+     * at **any depth** — so a custom scalar the server rejected gets its synthesized value even
+     * when it sits inside a nested input object (adaptive synthesis for nested fields).
+     */
+    fun placeholderJson(
+        schema: SchemaModel,
+        type: GqlTypeRef,
+        typeOverrides: Map<String, String> = emptyMap(),
+        depth: Int = 0,
+        seen: Set<String> = emptySet(),
+    ): JsonElement {
         when (type.kind) {
-            "NON_NULL" -> return placeholderJson(schema, type.ofType ?: return JsonPrimitive("test"), depth, seen)
+            "NON_NULL" -> return placeholderJson(schema, type.ofType ?: return JsonPrimitive("test"), typeOverrides, depth, seen)
             "LIST" -> {
                 val inner = type.ofType ?: return JsonArray(emptyList())
-                return buildJsonArray { add(placeholderJson(schema, inner, depth, seen)) }
+                return buildJsonArray { add(placeholderJson(schema, inner, typeOverrides, depth, seen)) }
             }
         }
         val named = type.namedType() ?: return JsonPrimitive("test")
         val resolved = schema.type(named)
         return when (resolved?.kind) {
             "ENUM" -> JsonPrimitive(resolved.enumValues.firstOrNull() ?: "UNKNOWN")
-            "INPUT_OBJECT" -> inputObjectJson(schema, resolved.name, depth, seen)
-            else -> literalToJson(scalarLiteral(named))
+            "INPUT_OBJECT" -> inputObjectJson(schema, resolved.name, typeOverrides, depth, seen)
+            else -> typeOverrides[named]?.let { literalToJson(it) } ?: literalToJson(scalarLiteral(named))
         }
     }
 
-    private fun inputObjectJson(schema: SchemaModel, typeName: String, depth: Int, seen: Set<String>): JsonObject {
+    private fun inputObjectJson(schema: SchemaModel, typeName: String, typeOverrides: Map<String, String>, depth: Int, seen: Set<String>): JsonObject {
         if (depth >= INPUT_DEPTH_CAP || typeName in seen) return JsonObject(emptyMap())
         val type = schema.type(typeName) ?: return JsonObject(emptyMap())
         return buildJsonObject {
             type.inputFields.filter { it.typeRef.isNonNull() }.forEach { f ->
-                put(f.name, placeholderJson(schema, f.typeRef, depth + 1, seen + typeName))
+                put(f.name, placeholderJson(schema, f.typeRef, typeOverrides, depth + 1, seen + typeName))
             }
         }
     }
@@ -184,13 +195,15 @@ object QueryBuilder {
      * A GraphQL operation that passes its required arguments as **typed variables**
      * (`query op($a: T!){ field(a: $a) }`) with the values in a JSON `variables` object —
      * how real clients send requests, and less brittle against inline-literal WAF rules.
-     * [overrides] (arg → GraphQL literal) feed the adaptive scanner's satisfying values.
+     * [overrides] (arg → GraphQL literal) and [typeOverrides] (scalar type → literal, applied at
+     * any depth) feed the adaptive scanner's satisfying values.
      */
     fun operationWithVariables(
         schema: SchemaModel,
         op: Operation,
         selectSensitive: List<String> = emptyList(),
         overrides: Map<String, String> = emptyMap(),
+        typeOverrides: Map<String, String> = emptyMap(),
     ): Pair<String, JsonObject> {
         val keyword = when (op.kind) {
             OperationKind.QUERY -> "query"
@@ -200,7 +213,7 @@ object QueryBuilder {
         val required = op.field.args.filter { it.typeRef.isNonNull() }
         val variables = buildJsonObject {
             required.forEach { a ->
-                put(a.name, overrides[a.name]?.let { literalToJson(it) } ?: placeholderJson(schema, a.typeRef))
+                put(a.name, overrides[a.name]?.let { literalToJson(it) } ?: placeholderJson(schema, a.typeRef, typeOverrides))
             }
         }
         val decl = if (required.isEmpty()) "" else "(" + required.joinToString(", ") { "\$${it.name}: ${typeRefSdl(it.typeRef)}" } + ")"
