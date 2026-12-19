@@ -4,6 +4,8 @@ import burp.api.montoya.MontoyaApi
 import burp.api.montoya.http.message.requests.HttpRequest
 import com.redcell.gqlanalyzer.checks.SchemaFixtures
 import com.redcell.gqlanalyzer.engine.Workers
+import com.redcell.gqlanalyzer.persist.ConfigStore
+import com.redcell.gqlanalyzer.persist.StringStore
 import io.mockk.every
 import io.mockk.mockk
 import javax.swing.tree.DefaultMutableTreeNode
@@ -17,7 +19,12 @@ class AnalyzerTabTest {
     fun `addTarget retains a tab per request instead of overwriting`() {
         System.setProperty("java.awt.headless", "true")
         val api = mockk<MontoyaApi>(relaxed = true)
-        val tab = AnalyzerTab(api, Workers())
+        val mem = object : StringStore {
+            val m = HashMap<String, String>()
+            override fun get(key: String) = m[key]
+            override fun put(key: String, value: String) { m[key] = value }
+        }
+        val tab = AnalyzerTab(api, Workers(), ConfigStore(mem))
 
         val req1 = mockk<HttpRequest>(relaxed = true)
         every { req1.url() } returns "https://a.example/graphql"

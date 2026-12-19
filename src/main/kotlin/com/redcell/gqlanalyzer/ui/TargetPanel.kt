@@ -8,6 +8,8 @@ import com.redcell.gqlanalyzer.engine.Workers
 import com.redcell.gqlanalyzer.model.CheckConfig
 import com.redcell.gqlanalyzer.model.Finding
 import com.redcell.gqlanalyzer.model.Operation
+import com.redcell.gqlanalyzer.persist.ConfigStore
+import com.redcell.gqlanalyzer.persist.PanelConfig
 import com.redcell.gqlanalyzer.report.FindingReport
 import com.redcell.gqlanalyzer.report.ReportFinding
 import com.redcell.gqlanalyzer.schema.SchemaFileLoader
@@ -46,6 +48,7 @@ class TargetPanel(
     private val base: HttpRequest,
     private val service: AnalyzerService,
     private val workers: Workers,
+    private val configStore: ConfigStore,
 ) {
     @Volatile private var schema: SchemaModel? = null
     @Volatile private var lastScan: OperationScanner.ScanResult? = null
@@ -87,6 +90,7 @@ class TargetPanel(
         exportButton.addActionListener { exportFindings() }
         installSelectAllHeaderToggle()
         installOperationEditor()
+        restoreConfig()
         return root
     }
 
@@ -276,13 +280,41 @@ class TargetPanel(
 
     private fun targetLabel(): String = runCatching { base.url() }.getOrDefault(base.path())
 
-    private fun readConfig(): CheckConfig = CheckConfig(
-        authHeadersA = AnalyzerTab.parseHeaders(identityA.text),
-        authHeadersB = AnalyzerTab.parseHeaders(identityB.text),
-        knownObjectId = knownIdField.text.trim().ifEmpty { null },
-        userEnumValid = userEnumValidField.text.trim().ifEmpty { null },
-        userEnumInvalid = userEnumInvalidField.text.trim().ifEmpty { null },
-    )
+    private fun readConfig(): CheckConfig {
+        persistConfig() // save whatever the operator entered, keyed by target, for next session
+        return CheckConfig(
+            authHeadersA = AnalyzerTab.parseHeaders(identityA.text),
+            authHeadersB = AnalyzerTab.parseHeaders(identityB.text),
+            knownObjectId = knownIdField.text.trim().ifEmpty { null },
+            userEnumValid = userEnumValidField.text.trim().ifEmpty { null },
+            userEnumInvalid = userEnumInvalidField.text.trim().ifEmpty { null },
+        )
+    }
+
+    private fun persistConfig() {
+        configStore.save(
+            targetLabel(),
+            PanelConfig(
+                identityA = identityA.text,
+                identityB = identityB.text,
+                knownId = knownIdField.text,
+                userEnumValid = userEnumValidField.text,
+                userEnumInvalid = userEnumInvalidField.text,
+            ),
+        )
+    }
+
+    /** Repopulate the Config fields from the last saved session for this target, if any. */
+    private fun restoreConfig() {
+        val c = configStore.load(targetLabel()) ?: return
+        if (c.isEmpty()) return
+        identityA.text = c.identityA
+        identityB.text = c.identityB
+        knownIdField.text = c.knownId
+        userEnumValidField.text = c.userEnumValid
+        userEnumInvalidField.text = c.userEnumInvalid
+        statusLabel.text = "Restored saved config for this target."
+    }
 
     /** Introspect, enumerate operations, and run endpoint-level checks. */
     fun enumerate() {

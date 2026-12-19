@@ -6,6 +6,8 @@ import com.redcell.gqlanalyzer.detection.BurpEdition
 import com.redcell.gqlanalyzer.detection.EndpointTagger
 import burp.api.montoya.scanner.scancheck.ScanCheckType
 import com.redcell.gqlanalyzer.engine.Workers
+import com.redcell.gqlanalyzer.persist.ConfigStore
+import com.redcell.gqlanalyzer.persist.PersistenceStore
 import com.redcell.gqlanalyzer.scanner.GraphQLScanCheck
 import com.redcell.gqlanalyzer.ui.AnalyzerTab
 import com.redcell.gqlanalyzer.ui.GraphQLContextMenu
@@ -29,8 +31,9 @@ class GraphQLAnalyzer : BurpExtension {
         // Passive GraphQL fingerprinting on all proxied traffic.
         api.http().registerHttpHandler(EndpointTagger(api))
 
-        // Analyzer UI + right-click driver.
-        val tab = AnalyzerTab(api, workers)
+        // Analyzer UI + right-click driver. Config persists per target across Burp restarts.
+        val configStore = ConfigStore(PersistenceStore(api))
+        val tab = AnalyzerTab(api, workers, configStore)
         api.userInterface().registerSuiteTab(EXTENSION_NAME, tab.component)
         api.userInterface().registerContextMenuItemsProvider(GraphQLContextMenu(api, tab))
 
@@ -55,6 +58,6 @@ class GraphQLAnalyzer : BurpExtension {
 
     companion object {
         const val EXTENSION_NAME = "GraphQL OWASP-API Analyzer"
-        const val VERSION = "0.19.0"
+        const val VERSION = "0.20.0"
     }
 }
