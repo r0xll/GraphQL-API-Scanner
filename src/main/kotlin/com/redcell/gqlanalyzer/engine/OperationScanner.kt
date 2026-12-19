@@ -95,6 +95,9 @@ class OperationScanner(
                         }
                     }
                 }
+
+                // Authorization matrix: replay the op under unauthenticated / identity A / identity B.
+                findings += authMatrixFindings(ctx, schema, op, loc, probe.overrides, sensitive)
             }
         }
 
@@ -109,6 +112,89 @@ class OperationScanner(
 
         // Per-operation locations keep issues distinct; dedupe like CheckEngine.
         return ScanResult(statuses, findings.distinctBy { it.checkId to it.location }, probes)
+    }
+
+    /**
+     * Authorization matrix: replay the operation's working document under each configured
+     * principal — unauthenticated, identity A, identity B — and compare access. Flags an
+     * operation that resolves for an **anonymous** caller (broken authentication), and A/B
+     * **divergence** where one identity is served and the other denied. Runs only when at
+     * least one identity is configured (so "unauthenticated" is a distinct principal); otherwise
+     * the normal probe is already the unauthenticated case and there is nothing to compare.
+     */
+    private fun authMatrixFindings(
+        ctx: CheckContext,
+        schema: SchemaModel,
+        op: Operation,
+        loc: String,
+        overrides: Map<String, String>,
+        sensitive: List<String>,
+    ): List<Finding> {
+        val cfg = ctx.config
+        val principals = buildList {
+            add("unauthenticated" to emptyMap<String, String>())
+            if (cfg.authHeadersA.isNotEmpty()) add("identity A" to cfg.authHeadersA)
+            if (cfg.authHeadersB.isNotEmpty()) add("identity B" to cfg.authHeadersB)
+        }
+        if (principals.size < 2) return emptyList() // need unauth + ≥1 authed to compare
+
+        val doc = buildDoc(schema, op, sensitive, overrides)
+        val rows = principals.map { (name, headers) ->
+            val rr = GraphQLHttp.postJson(ctx.api, ctx.request, GraphQLHttp.queryEnvelope(doc), headers)
+            val body = rr.response()?.bodyToString().orEmpty()
+            Triple(name, classify(body, op.field.name, rr.response()?.statusCode()?.toInt() ?: 0), rr)
+        }
+        val matrix = rows.joinToString("; ") { "${it.first}=${it.second.name}" }
+        val opName = "${op.parentTypeName}.${op.field.name}"
+        val unauth = rows.first()
+
+        if (unauth.second == OperationStatus.RESOLVED) {
+            val mutation = op.kind == com.redcell.gqlanalyzer.model.OperationKind.MUTATION
+            val sensitiveOp = Heuristics.isPrivilegedField(op.field.name) || sensitive.isNotEmpty() || mutation
+            return listOf(
+                Finding(
+                    name = "Unauthenticated access to '${op.field.name}'",
+                    detail = "`$opName` returned data with **no credentials**. Access matrix — $matrix.\n\n" +
+                        "The operation resolves for an anonymous caller" +
+                        (if (sensitiveOp) ", and it is privileged/sensitive or a state-changing mutation — a likely broken-authentication exposure." else ".") +
+                        "\n\nCVSS v3.1: AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:${if (mutation) "H" else "N"}/A:N " +
+                        "(${if (mutation) "9.1, Critical" else "7.5, High"}); adjust to the data reachable.",
+                    severity = if (sensitiveOp) Severity.HIGH else Severity.MEDIUM,
+                    confidence = Confidence.FIRM,
+                    remediation = "Require authentication and object/function-level authorization on this operation; deny by default.",
+                    evidence = rows.map { it.third },
+                    checkId = "op-no-auth",
+                    owaspId = "API2:2023",
+                    location = loc,
+                    affectedOperation = opName,
+                ),
+            )
+        }
+
+        val authed = rows.drop(1)
+        if (authed.size == 2) {
+            val aResolved = authed[0].second == OperationStatus.RESOLVED
+            val bResolved = authed[1].second == OperationStatus.RESOLVED
+            if (aResolved != bResolved) {
+                return listOf(
+                    Finding(
+                        name = "Authorization divergence on '${op.field.name}' between identities",
+                        detail = "`$opName` is served to one identity but denied to the other — access matrix: $matrix. " +
+                            "Confirm this matches the intended role boundary (it may be correct, or a BOLA/BFLA gap).\n\n" +
+                            "CVSS v3.1: AV:N/AC:L/PR:L/UI:N/S:U/C:L/I:N/A:N (4.3, Medium) pending confirmation.",
+                        severity = Severity.MEDIUM,
+                        confidence = Confidence.TENTATIVE,
+                        remediation = "Verify object/function-level authorization matches the role model for this operation.",
+                        evidence = authed.map { it.third },
+                        checkId = "op-authz-divergence",
+                        owaspId = "API1:2023",
+                        location = loc,
+                        affectedOperation = opName,
+                    ),
+                )
+            }
+        }
+        return emptyList()
     }
 
     private fun oobFinding(meta: OobTargetMeta, evidence: HttpRequestResponse): Finding {

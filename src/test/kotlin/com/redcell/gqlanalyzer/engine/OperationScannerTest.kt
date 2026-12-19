@@ -5,6 +5,7 @@ import com.redcell.gqlanalyzer.checks.SchemaFixtures
 import com.redcell.gqlanalyzer.model.CheckConfig
 import com.redcell.gqlanalyzer.model.OperationKind
 import com.redcell.gqlanalyzer.model.OperationStatus
+import com.redcell.gqlanalyzer.model.Severity
 import com.redcell.gqlanalyzer.schema.GqlField
 import com.redcell.gqlanalyzer.schema.GqlInputValue
 import com.redcell.gqlanalyzer.schema.GqlType
@@ -59,8 +60,33 @@ class OperationScannerTest {
         val r = OperationScanner().scan(ctx, listOf(ops["QUERY.user"]!!))
 
         assertTrue(r.findings.any { it.checkId == "op-bola" })
-        // primary + identity A + identity B, then the injection catalog on the injectable `id` leaf.
-        assertEquals(3 + InjectionPayloads.inBand.size, sent.requests.size)
+        // primary + BOLA's identity A/B (3) + injection catalog on `id` + auth-matrix 3 (unauth/A/B).
+        assertEquals(6 + InjectionPayloads.inBand.size, sent.requests.size)
+    }
+
+    @Test
+    fun `auth matrix flags unauthenticated access when an identity is configured`() {
+        val resolved = """{"data":{"adminUsers":{"__typename":"User"}}}"""
+        // One identity configured so "unauthenticated" is a distinct principal; every send resolves.
+        val (ctx, _) = MockContext.build(
+            listOf(rsp(resolved)),
+            config = CheckConfig(authHeadersA = mapOf("Authorization" to "A")),
+            schema = schema,
+        )
+        val r = OperationScanner().scan(ctx, listOf(ops["QUERY.adminUsers"]!!))
+
+        val f = r.findings.single { it.checkId == "op-no-auth" }
+        assertEquals("Query.adminUsers", f.affectedOperation)
+        assertEquals(Severity.HIGH, f.severity) // privileged-named op reachable unauthenticated
+    }
+
+    @Test
+    fun `auth matrix is skipped when no identity is configured`() {
+        val resolved = """{"data":{"adminUsers":{"__typename":"User"}}}"""
+        val (ctx, _) = MockContext.build(listOf(rsp(resolved)), schema = schema)
+        val r = OperationScanner().scan(ctx, listOf(ops["QUERY.adminUsers"]!!))
+        // No identities -> "unauthenticated" is the only principal -> nothing to compare.
+        assertTrue(r.findings.none { it.checkId == "op-no-auth" || it.checkId == "op-authz-divergence" })
     }
 
     @Test
