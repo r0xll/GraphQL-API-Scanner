@@ -23,6 +23,7 @@ import com.redcell.gqlanalyzer.checks.impl.GraphiqlExposedCheck
 import com.redcell.gqlanalyzer.checks.impl.IdorEnumerationCheck
 import com.redcell.gqlanalyzer.checks.impl.InjectionSeederCheck
 import com.redcell.gqlanalyzer.checks.impl.IntrospectionCheck
+import com.redcell.gqlanalyzer.checks.impl.JwtConfigCheck
 import com.redcell.gqlanalyzer.checks.impl.MassAssignmentCheck
 import com.redcell.gqlanalyzer.checks.impl.SensitiveFlowCheck
 import com.redcell.gqlanalyzer.checks.impl.UserEnumerationCheck
@@ -73,5 +74,7 @@ object AllChecks {
         SensitiveFlowCheck(),
         UserEnumerationCheck(),
         CswshCheck(),
+        // v0.19.0 — static JWT inspection of configured/base credentials
+        JwtConfigCheck(),
     )
 }
