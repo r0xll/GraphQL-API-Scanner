@@ -4,6 +4,7 @@ import burp.api.montoya.MontoyaApi
 import burp.api.montoya.http.message.requests.HttpRequest
 import com.redcell.gqlanalyzer.engine.AnalyzerService
 import com.redcell.gqlanalyzer.engine.OperationScanner
+import com.redcell.gqlanalyzer.engine.SchemaDiff
 import com.redcell.gqlanalyzer.engine.Workers
 import com.redcell.gqlanalyzer.model.CheckConfig
 import com.redcell.gqlanalyzer.model.Finding
@@ -58,6 +59,7 @@ class TargetPanel(
     private val enumerateButton = JButton("Enumerate")
     private val loadSchemaButton = JButton("Load schema (OOB)…")
     private val scanButton = JButton("Scan selected").apply { isEnabled = false }
+    private val diffButton = JButton("Diff vs schema file…").apply { isEnabled = false }
     private val exportButton = JButton("Export findings…").apply { isEnabled = false }
 
     private val identityA = JTextArea(3, 24)
@@ -87,6 +89,7 @@ class TargetPanel(
         enumerateButton.addActionListener { enumerate() }
         loadSchemaButton.addActionListener { loadSchemaFile() }
         scanButton.addActionListener { scanSelected() }
+        diffButton.addActionListener { diffAgainstFile() }
         exportButton.addActionListener { exportFindings() }
         installSelectAllHeaderToggle()
         installOperationEditor()
@@ -101,6 +104,7 @@ class TargetPanel(
         buttons.add(enumerateButton)
         buttons.add(loadSchemaButton)
         buttons.add(scanButton)
+        buttons.add(diffButton)
         buttons.add(exportButton)
 
         val header = JPanel(BorderLayout(8, 8))
@@ -223,6 +227,66 @@ class TargetPanel(
             addToSiteMap(newFindings)
         }
         statusLabel.text = "Re-tested ${op.parentTypeName}.${op.field.name}: ${status.name}, ${newFindings.size} finding(s)."
+    }
+
+    /** Diff the current (live/loaded) schema against a client-provided schema file; report hidden ops. */
+    private fun diffAgainstFile() {
+        val current = schema
+        if (current == null) {
+            statusLabel.text = "Enumerate or load a schema first, then diff it against a file."
+            return
+        }
+        val chooser = JFileChooser().apply { dialogTitle = "Diff against schema file (introspection JSON or SDL)" }
+        if (chooser.showOpenDialog(ownerWindow() ?: component) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile ?: return
+        val other = runCatching { file.readText() }.getOrNull()?.let { SchemaFileLoader.load(it) }
+        if (other == null) {
+            statusLabel.text = "Unrecognized schema file (expected introspection JSON or GraphQL SDL)."
+            return
+        }
+        val result = SchemaDiff.diff(current, other)
+        if (result.identical) {
+            statusLabel.text = "Schema diff: no operation differences vs ${file.name}."
+            return
+        }
+        val newFindings = buildList {
+            result.onlyInFirst.forEach { op ->
+                add(
+                    Finding(
+                        name = "Undocumented operation reachable on target: $op",
+                        detail = "Root operation `$op` is reachable on the live target but absent from `${file.name}`. " +
+                            "If that file is the client's authoritative schema, this is a hidden/undocumented operation " +
+                            "— review it for unintended exposure.\n\nCVSS v3.1: not scored (informational inventory).",
+                        severity = com.redcell.gqlanalyzer.model.Severity.INFORMATION,
+                        confidence = com.redcell.gqlanalyzer.model.Confidence.FIRM,
+                        remediation = "Confirm the operation is intended to be exposed; remove or lock down hidden operations.",
+                        checkId = "schema-diff-hidden",
+                        owaspId = "API9:2023",
+                        affectedOperation = op,
+                    ),
+                )
+            }
+            result.onlyInSecond.forEach { op ->
+                add(
+                    Finding(
+                        name = "Documented operation not reachable on target: $op",
+                        detail = "Root operation `$op` is in `${file.name}` but was not reachable on the live target " +
+                            "(removed, renamed, or access-gated).\n\nCVSS v3.1: not scored (informational inventory).",
+                        severity = com.redcell.gqlanalyzer.model.Severity.INFORMATION,
+                        confidence = com.redcell.gqlanalyzer.model.Confidence.FIRM,
+                        remediation = "Reconcile the documented schema with what the target actually serves.",
+                        checkId = "schema-diff-phantom",
+                        owaspId = "API9:2023",
+                        affectedOperation = op,
+                    ),
+                )
+            }
+        }
+        findings.addAll(newFindings)
+        findingsModel.setFindings(findings.toList())
+        exportButton.isEnabled = findings.isNotEmpty()
+        addToSiteMap(newFindings)
+        statusLabel.text = "Schema diff vs ${file.name}: ${result.onlyInFirst.size} undocumented, ${result.onlyInSecond.size} phantom operation(s)."
     }
 
     /** Export the accumulated findings to a client-deliverable report; format from the file extension. */
@@ -373,6 +437,7 @@ class TargetPanel(
         findingsModel.setFindings(findings.toList())
         addToSiteMap(r.endpointFindings)
         scanButton.isEnabled = r.operations.isNotEmpty()
+        diffButton.isEnabled = r.schema != null
         exportButton.isEnabled = findings.isNotEmpty()
         statusLabel.text = "${r.operations.size} operation(s); ${r.endpointFindings.size} endpoint finding(s); schema source: $source."
     }

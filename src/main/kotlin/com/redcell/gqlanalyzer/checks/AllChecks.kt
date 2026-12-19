@@ -9,6 +9,7 @@ import com.redcell.gqlanalyzer.checks.impl.BolaCheck
 import com.redcell.gqlanalyzer.checks.impl.CircularFragmentCheck
 import com.redcell.gqlanalyzer.checks.impl.ContentTypeBypassCheck
 import com.redcell.gqlanalyzer.checks.impl.CorsCheck
+import com.redcell.gqlanalyzer.checks.impl.CostAmplificationCheck
 import com.redcell.gqlanalyzer.checks.impl.CsrfCheck
 import com.redcell.gqlanalyzer.checks.impl.CswshCheck
 import com.redcell.gqlanalyzer.checks.impl.DeferStreamCheck
@@ -76,5 +77,7 @@ object AllChecks {
         CswshCheck(),
         // v0.19.0 — static JWT inspection of configured/base credentials
         JwtConfigCheck(),
+        // v0.22.0 — quantified query-cost amplification
+        CostAmplificationCheck(),
     )
 }

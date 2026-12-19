@@ -59,6 +59,12 @@ object QueryBuilder {
     fun selectLeaves(root: GqlField, leaves: List<String>): String =
         "{ ${root.name} { ${leaves.joinToString(" ")} } }"
 
+    /** `{ a0: field<sel> a1: field<sel> ... }` — [n] aliased copies in one request (cost lever). */
+    fun aliasedQuery(schema: SchemaModel, field: GqlField, n: Int): String {
+        val sel = selectionFor(schema, field)
+        return "{ " + (0 until n).joinToString(" ") { "a$it: ${field.name}$sel" } + " }"
+    }
+
     /** One deeply-nested query over a self-referential field. Depth is capped by caller; no escalation. */
     fun deepQuery(entryField: String, cyclicField: String, depth: Int): String {
         var inner = "__typename"
